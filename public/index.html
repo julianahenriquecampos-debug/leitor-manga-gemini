@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Leitor de Mangá Gemini</title>
+  <link rel="manifest" href="/manifest.json">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background-color: #121212;
+      color: #f1f1f1;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      background: #1e1e1e;
+      padding: 12px 16px;
+      border-bottom: 1px solid #333;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    input, select, button {
+      padding: 10px;
+      border-radius: 6px;
+      border: 1px solid #444;
+      background: #2a2a2a;
+      color: #fff;
+      font-size: 14px;
+    }
+    input[type="url"], input[type="password"] { flex: 1; min-width: 180px; }
+    button {
+      background: #1a73e8;
+      border: none;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    button:hover { background: #1557b0; }
+    button.secondary { background: #3c4043; }
+    button.active { background: #188038; }
+    #status {
+      text-align: center;
+      padding: 12px;
+      color: #aaa;
+      font-size: 14px;
+    }
+    #reader {
+      max-width: 850px;
+      margin: 0 auto;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 24px;
+    }
+    .page-card {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    .page-card img {
+      max-width: 100%;
+      height: auto;
+      border-radius: 4px;
+      background: #1e1e1e;
+    }
+    .translation-box {
+      width: 100%;
+      background: #1e1e1e;
+      border: 1px solid #333;
+      border-radius: 8px;
+      padding: 14px;
+      margin-top: 8px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      font-size: 15px;
+    }
+    .btn-translate-page {
+      margin-top: 8px;
+      width: 100%;
+      background: #2d2d2d;
+      border: 1px solid #444;
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <div class="row">
+    <input type="url" id="chapterUrl" placeholder="Cole o link do capítulo aqui...">
+    <button id="btnLoad">Carregar</button>
+  </div>
+  <div class="row">
+    <input type="password" id="apiKey" placeholder="Sua Gemini API Key">
+    <select id="mode">
+      <option value="manga">Mangá (Dir → Esq)</option>
+      <option value="manhwa">Manhwa / Webtoon (Esq → Dir)</option>
+    </select>
+    <button id="btnAuto" class="secondary">Auto-Traduzir: OFF</button>
+  </div>
+</header>
+
+<div id="status">Cole o link de um capítulo acima para começar. Nada será salvo no seu aparelho.</div>
+<main id="reader"></main>
+
+<script>
+  const apiKeyInput = document.getElementById("apiKey");
+  const chapterUrlInput = document.getElementById("chapterUrl");
+  const modeSelect = document.getElementById("mode");
+  const btnLoad = document.getElementById("btnLoad");
+  const btnAuto = document.getElementById("btnAuto");
+  const statusEl = document.getElementById("status");
+  const readerEl = document.getElementById("reader");
+
+  let autoAtivo = false;
+  const traduzidas = new WeakSet();
+
+  apiKeyInput.value = localStorage.getItem("gemini_api_key") || "";
+  apiKeyInput.addEventListener("input", () => {
+    localStorage.setItem("gemini_api_key", apiKeyInput.value.trim());
+  });
+
+  btnAuto.addEventListener("click", () => {
+    autoAtivo = !autoAtivo;
+    btnAuto.textContent = autoAtivo ? "Auto-Traduzir: ON" : "Auto-Traduzir: OFF";
+    btnAuto.className = autoAtivo ? "active" : "secondary";
+  });
+
+  const observer = new IntersectionObserver((entries) => {
+    if (!autoAtivo) return;
+    entries.forEach((entry) => {
+      if (entry.isIntersecting) {
+        const card = entry.target;
+        if (!traduzidas.has(card)) {
+          traduzirCard(card);
+        }
+      }
+    });
+  }, { threshold: 0.25 });
+
+  btnLoad.addEventListener("click", async () => {
+    const url = chapterUrlInput.value.trim();
+    if (!url) return;
+
+    readerEl.innerHTML = "";
+    statusEl.textContent = "Buscando páginas do capítulo...";
+
+    try {
+      const res = await fetch(`/api/extract?url=${encodeURIComponent(url)}`);
+      const data = await res.json();
+      if (!res.ok || data.erro) throw new Error(data.erro || "Erro ao carregar capítulo.");
+
+      statusEl.textContent = `${data.images.length} páginas carregadas na memória temporária.`;
+
+      data.images.forEach((imgUrl, index) => {
+        const proxyUrl = `/api/image?url=${encodeURIComponent(imgUrl)}&referer=${encodeURIComponent(data.referer)}`;
+
+        const card = document.createElement("div");
+        card.className = "page-card";
+        card.dataset.proxyUrl = proxyUrl;
+
+        const img = document.createElement("img");
+        img.src = proxyUrl;
+        img.loading = "lazy";
+        img.alt = `Página ${index + 1}`;
+
+        const btn = document.createElement("button");
+        btn.className = "btn-translate-page";
+        btn.textContent = `Traduzir Página ${index + 1}`;
+        btn.onclick = () => traduzirCard(card);
+
+        const box = document.createElement("div");
+        box.className = "translation-box";
+        box.style.display = "none";
+
+        card.appendChild(img);
+        card.appendChild(btn);
+        card.appendChild(box);
+        readerEl.appendChild(card);
+
+        observer.observe(card);
+      });
+    } catch (err) {
+      statusEl.textContent = `Erro: ${err.message}`;
+    }
+  });
+
+  async function traduzirCard(card) {
+    const apiKey = apiKeyInput.value.trim();
+    const box = card.querySelector(".translation-box");
+    const btn = card.querySelector(".btn-translate-page");
+
+    if (!apiKey) {
+      box.style.display = "block";
+      box.textContent = "Cole sua Gemini API Key no topo da tela primeiro.";
+      return;
+    }
+
+    traduzidas.add(card);
+    btn.style.display = "none";
+    box.style.display = "block";
+    box.textContent = "Traduzindo página...";
+
+    try {
+      const imgRes = await fetch(card.dataset.proxyUrl);
+      if (!imgRes.ok) throw new Error("Não foi possível ler a imagem.");
+      const blob = await imgRes.blob();
+      const base64 = await blobToBase64(blob);
+      const mimeType = blob.type || "image/jpeg";
+
+      const ordem = modeSelect.value === "manga"
+        ? "da direita para a esquerda, de cima para baixo"
+        : "da esquerda para a direita, de cima para baixo";
+
+      const prompt = `Traduza todos os balões de fala e caixas de narração desta página para português do Brasil natural, na ordem de leitura (${ordem}). Separe cada fala em uma nova linha começando com "- ". Sem comentários extras.`;
+
+      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+      const apiRes = await fetch(geminiUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{
+            parts: [
+              { text: prompt },
+              { inline_data: { mime_type: mimeType, data: base64 } }
+            ]
+          }]
+        })
+      });
+
+      const data = await apiRes.json();
+      if (data.error) throw new Error(data.error.message);
+
+      box.textContent = data.candidates?.[0]?.content?.parts?.[0]?.text || "Nenhum texto encontrado.";
+    } catch (err) {
+      box.textContent = `Erro: ${err.message}`;
+      traduzidas.delete(card);
+      btn.style.display = "block";
+    }
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(reader.result.split(",")[1]);
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  }
+</script>
+</body>
+</html>
